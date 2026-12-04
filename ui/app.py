@@ -12752,6 +12752,10 @@ class DesktopPetApp(object):
             self.root.deiconify()
             self.root.update_idletasks()
             self.root.update()
+            # 隐藏期间的 render 只准备图像，独立分层窗口无法在未映射的
+            # Canvas 上提交。根窗映射完成后显式重绘，不依赖 Map/Configure
+            # 回调的先后顺序，否则截图后可能只恢复聊天框而立绘保持隐藏。
+            self._render_state()
             self._apply_character_chat_theme()
             self._sync_inline_reply_window()
             self._restore_screenshot_reply_background(window_states)
