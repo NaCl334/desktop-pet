@@ -2969,6 +2969,28 @@ class _WindowsAlphaOverlay(object):
                 2,
             )
             update_error = ctypes.get_last_error()
+            if not result and update_error == 87:
+                # Tk can reapply layered attributes when a withdrawn window is
+                # mapped again. Windows then rejects UpdateLayeredWindow until
+                # WS_EX_LAYERED is cleared and set again. Retry the same bitmap
+                # once, while its DC and DIB are still alive.
+                get_style = getattr(self._user32, "GetWindowLongPtrW", None)
+                set_style = getattr(self._user32, "SetWindowLongPtrW", None)
+                if get_style is None:
+                    get_style = self._user32.GetWindowLongW
+                    set_style = self._user32.SetWindowLongW
+                style = get_style(self.hwnd, -20)
+                set_style(self.hwnd, -20, style & ~0x00080000)
+                set_style(self.hwnd, -20, style | 0x00080000)
+                ctypes.set_last_error(0)
+                result = self._user32.UpdateLayeredWindow(
+                    self.hwnd, screen_dc, ctypes.byref(destination),
+                    ctypes.byref(size), memory_dc, ctypes.byref(source),
+                    0, ctypes.byref(blend), 2,
+                )
+                update_error = ctypes.get_last_error()
+                _portrait_log("layered_surface_reset hwnd=0x{:X} recovered={}".format(
+                    int(self.hwnd), bool(result)))
         finally:
             if previous_bitmap:
                 self._gdi32.SelectObject(memory_dc, previous_bitmap)
@@ -3044,16 +3066,23 @@ class StaticPortraitRenderer(BaseRenderer):
         self._resize_overlay_color = "#4EA1FF"
         self._canvas_fallback = False
         self._geometry_sync_suspended = False
+        self._geometry_transaction_depth = 0
         self.last_error = ""
 
     def begin_geometry_transaction(self):
         """Freeze the native portrait while the Tk root is being resized."""
+        self._geometry_transaction_depth += 1
         self._geometry_sync_suspended = True
-        if self._alpha_overlay is not None:
+        if self._geometry_transaction_depth == 1 and self._alpha_overlay is not None:
             self._alpha_overlay.suspend_geometry_sync()
 
     def end_geometry_transaction(self, flush=False):
         """Release a geometry transaction and present the final frame once."""
+        if self._geometry_transaction_depth == 0:
+            return False
+        self._geometry_transaction_depth -= 1
+        if self._geometry_transaction_depth:
+            return False
         self._geometry_sync_suspended = False
         if self._alpha_overlay is None:
             return False
